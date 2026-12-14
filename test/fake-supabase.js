@@ -28,7 +28,7 @@
     storage:{from:function(){ return {
       upload:function(path, blob){ if(localStorage.getItem('__offline')) return Promise.resolve({error:{message:'Load failed'}}); window.__calls.push(['upload',path]); var d=db(); d.files[path]=blob.size; save(d); return Promise.resolve({data:{path:path}, error:null}); },
       remove:function(p){ var d=db(); p.forEach(function(x){ delete d.files[x]; }); save(d); return Promise.resolve({}); },
-      createSignedUrls:function(paths){ return Promise.resolve({data:paths.map(function(p){ return {path:p, signedUrl:'data:image/gif;base64,R0lGODlhAQABAAAAACw='}; })}); }
+      createSignedUrls:function(paths){ if(localStorage.getItem('__nosign')) return Promise.resolve({data:null,error:{message:'boom'}}); return Promise.resolve({data:paths.map(function(p){ return {path:p, signedUrl:'data:image/gif;base64,R0lGODlhAQABAAAAACw='}; })}); }
     }; }}
   }; }};
 })();

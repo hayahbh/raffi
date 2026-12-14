@@ -86,3 +86,9 @@ if "shelfGroupBy === 'series'" not in s:
     s = s.replace(a, open(R+'series-shelf.txt').read() + a, 1)
     s = s.replace("{key:'desire', label:'حسب الرغبة'}]", "{key:'desire', label:'حسب الرغبة'}, {key:'series', label:'حسب السلسلة'}]", 1)
 open(out, 'w').write(s)
+# رجّعي الأغلفة من ملف
+s = open(out).read()
+if 'function recoverCoversFromBackup' not in s:
+    s = s.replace("  doSave = function(){ saveView(); cloudSave(); };", open(R+'recover-covers.js').read() + "  doSave = function(){ saveView(); cloudSave(); };", 1)
+    s = s.replace("h('button', {class:'btn ghost', onclick:signOut}, ['تسجيل خروج'])", "h('button', {class:'btn secondary', onclick:recoverCoversFromBackup}, ['رجّعي الأغلفة من ملف']), h('button', {class:'btn ghost', onclick:signOut}, ['تسجيل خروج'])", 1)
+open(out, 'w').write(s)

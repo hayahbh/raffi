@@ -17,7 +17,7 @@
     wishlist: {text:['title','author','translator','genre','format','seriesName','notes'], int:['seriesIndex','priority'], bool:['autoAdded'], date:['dateAdded'], json:['options'], uuid:['bookId']},
     mood_log: {text:['mood','source'], date:['date']}
   };
-  var SKIP = {id:1, cover:1, _coverPath:1, _coverSig:1};
+  var SKIP = {id:1, cover:1, _coverPath:1, _coverSig:1, _coverPending:1};
   function toRow(table, o){
     var c = COLS[table], row = {id:o.id, extra:{}}, known = {};
     ['text','int','bool','date','json','uuid'].forEach(function(t){ (c[t]||[]).forEach(function(k){ known[k] = t; }); });
@@ -78,14 +78,15 @@
       if(r.error) throw r.error;
       var old = item._coverPath;
       item._coverPath = path; item._coverSig = item.cover;
-      if(old && old!==path) sb.storage.from('covers').remove([old]);
+      delete item._coverPending;
     });
   }
   function syncCovers(){
     var jobs = [];
     STATE.books.concat(STATE.shoppingList).forEach(function(it){
       if(typeof it.cover==='string' && it.cover.indexOf('data:')===0 && it._coverSig!==it.cover) jobs.push(it);
-      else if(!it.cover && it._coverPath){ sb.storage.from('covers').remove([it._coverPath]); delete it._coverPath; delete it._coverSig; }
+      /* ما نحذف أي ملف غلاف من التخزين أبدًا. لو الغلاف ما انفتح (رابط ما وصل) نخليه مثل ما هو. نشيل الربط بس لو أنتِ شلتي الغلاف بنفسك */
+      else if(!it.cover && it._coverPath && it._coverSig && !it._coverPending){ delete it._coverPath; delete it._coverSig; }
     });
     var chain = Promise.resolve();
     var fails = [], done = 0, next = 0;
@@ -288,10 +289,11 @@
       var paths = items.map(function(x){ return x._coverPath; });
       var chunks = [];
       for(var i=0;i<paths.length;i+=100) chunks.push(paths.slice(i,i+100));
-      return Promise.all(chunks.map(function(c){ return sb.storage.from('covers').createSignedUrls(c, 60*60*24*30); })).then(function(rs){
+      function signed(c, again){ return sb.storage.from('covers').createSignedUrls(c, 60*60*24*30).then(function(r){ if((r.error || !r.data) && !again) return signed(c, true); return r; }, function(e){ if(!again) return signed(c, true); return {data:null}; }); }
+      return Promise.all(chunks.map(function(c){ return signed(c); })).then(function(rs){
         var urls = {};
         rs.forEach(function(r){ (r.data||[]).forEach(function(u){ if(u.signedUrl) urls[u.path] = u.signedUrl; }); });
-        items.forEach(function(x){ if(urls[x._coverPath]){ x.cover = urls[x._coverPath]; x._coverSig = x.cover; } });
+        items.forEach(function(x){ if(urls[x._coverPath]){ x.cover = urls[x._coverPath]; x._coverSig = x.cover; delete x._coverPending; } else { x._coverPending = true; } });
       });
     });
   }
@@ -344,7 +346,7 @@
     /* نرسل تعديلاتك اللي سويتيها بدون نت أول، بعدين نجيب أحدث نسخة */
     var first = dirty ? (cloudSave() || Promise.resolve()) : Promise.resolve();
     return first.then(function(){
-      if(dirty) return;
+      if(dirty) return refreshCoverUrls().then(function(){ saveLocal(); if(booted) render(); });
       return cloudLoad().then(function(){ saveLocal(); if(booted) render(); });
     });
   }
