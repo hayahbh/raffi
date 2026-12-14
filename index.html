@@ -964,14 +964,8 @@
         return;
       }
       var needle = normalizeAr(q);
-      var bookMatches = STATE.books.filter(function(b){
-        var hay = normalizeAr(b.title) + ' ' + normalizeAr(b.author) + ' ' + normalizeAr(b.genre||'');
-        return hay.indexOf(needle)!==-1;
-      });
-      var shopMatches = STATE.shoppingList.filter(function(item){
-        var hay = normalizeAr(item.title) + ' ' + normalizeAr(item.author||'');
-        return hay.indexOf(needle)!==-1;
-      });
+      var bookMatches = STATE.books.filter(function(b){ return bookMatchesQuery(b, q); });
+      var shopMatches = STATE.shoppingList.filter(function(item){ return bookMatchesQuery(item, q); });
 
       if(bookMatches.length===0 && shopMatches.length===0){
         resultsContainer.appendChild(h('p', {class:'empty-hint'}, ['ما فيه نتائج مطابقة.']));
@@ -1406,19 +1400,115 @@
       .trim()
       .toLowerCase();
   }
+  /* ---------- الكاتب نفسه بالعربي والإنجليزي = شخص واحد ---------- */
+  var AR2LAT = {'ب':'b','ت':'t','ث':'t','ج':'j','ح':'','خ':'k','د':'d','ذ':'d','ر':'r','ز':'z','س':'s','ش':'s','ص':'s','ض':'d','ط':'t','ظ':'z','ع':'','غ':'g','ف':'f','ق':'k','ك':'k','ل':'l','م':'m','ن':'n','ه':'','ة':'','و':'','ي':'','ى':'','ا':'','أ':'','إ':'','آ':'','ء':'','ئ':'','ؤ':'','پ':'b','چ':'t','ڤ':'f','گ':'g'};
+  function skelWord(w){
+    w = String(w||'').toLowerCase();
+    var out = '';
+    if(/[؀-ۿ]/.test(w)){
+      w = w.replace(/[ً-ْٰـ]/g, '');
+      for(var i=0;i<w.length;i++){ var c = w[i]; out += (c in AR2LAT) ? AR2LAT[c] : (/[a-z0-9]/.test(c) ? c : ''); }
+    } else {
+      out = w.normalize('NFD').replace(/[̀-ͯ]/g, '')
+        .replace(/ti(?=on|an)/g, 's').replace(/ph/g, 'f').replace(/th/g, 't').replace(/sh/g, 's').replace(/ch/g, 'k').replace(/ck/g, 'k')
+        .replace(/c(?=[eiy])/g, 's').replace(/c/g, 'k').replace(/q/g, 'k').replace(/x/g, 'ks').replace(/v/g, 'f').replace(/p/g, 'b')
+        .replace(/[^a-z0-9]/g, '').replace(/[aeiouyhw]/g, '');
+    }
+    out = out.replace(/p/g, 'b').replace(/v/g, 'f').replace(/j/g, 'g').replace(/(.)\1+/g, '$1');
+    return out;
+  }
+  function skel(s){
+    return String(s||'').replace(/\b(dr|mr|mrs|ms)\.?\s/gi, ' ').replace(/(^|\s)د\.\s*/g, ' ')
+      .split(/[\s\-–.,،:;'’"()]+/).map(skelWord).filter(Boolean).join(' ');
+  }
+  var _authorCache = null;
+  function authorClusters(){
+    if(_authorCache && _authorCache.n === STATE.books.length + STATE.shoppingList.length + JSON.stringify(STATE.authorAliases||{}).length) return _authorCache;
+    var byKey = {}, aliasOf = {};
+    Object.keys(STATE.authorAliases||{}).forEach(function(main){
+      [main].concat(STATE.authorAliases[main]||[]).forEach(function(n){ aliasOf[normalizeAr(n)] = main; });
+    });
+    function keyOf(name){
+      var m = aliasOf[normalizeAr(name)];
+      var s = skel(m || name);
+      var ns = s.replace(/\s/g, '');
+      return ns.length >= 3 ? 's:' + ns : 'n:' + normalizeAr(m || name);
+    }
+    var counts = {};
+    STATE.books.concat(STATE.shoppingList).forEach(function(b){
+      splitAuthors(b.author).forEach(function(p){
+        var k = keyOf(p);
+        byKey[k] = byKey[k] || {};
+        byKey[k][p] = (byKey[k][p]||0) + 1;
+      });
+    });
+    Object.keys(aliasOf).forEach(function(n){ var k = keyOf(aliasOf[n]); byKey[k] = byKey[k] || {}; });
+    _authorCache = {n: STATE.books.length + STATE.shoppingList.length + JSON.stringify(STATE.authorAliases||{}).length, byKey: byKey, keyOf: keyOf};
+    return _authorCache;
+  }
+  function authorKey(name){ return authorClusters().keyOf(name); }
+  function authorVariants(name){
+    var c = authorClusters(), k = c.keyOf(name);
+    var v = Object.keys(c.byKey[k] || {});
+    Object.keys(STATE.authorAliases||{}).forEach(function(main){
+      if(c.keyOf(main)===k) v = v.concat([main], STATE.authorAliases[main]||[]);
+    });
+    return v.filter(function(x, i){ return x && v.indexOf(x)===i; });
+  }
+  function displayAuthor(name){
+    var c = authorClusters(), m = c.byKey[c.keyOf(name)];
+    if(!m) return name;
+    var best = name, bn = -1;
+    Object.keys(m).forEach(function(n){ var s = m[n] + (/[؀-ۿ]/.test(n) ? 0.5 : 0); if(s > bn){ bn = s; best = n; } });
+    return best;
+  }
+  /* بحث يفهم العربي والإنجليزي والكتابة التقريبية */
+  function bookMatchesQuery(b, q){
+    var needle = normalizeAr(q);
+    if(!needle) return true;
+    var names = splitAuthors(b.author).reduce(function(a, p){ return a.concat(authorVariants(p)); }, []);
+    var hay = [b.title, b.author, b.genre, b.translator, b.publisher, b.seriesName].concat(names).map(normalizeAr).join(' | ');
+    if(hay.indexOf(needle) !== -1) return true;
+    var words = needle.split(' ').filter(Boolean);
+    if(words.length > 1 && words.every(function(w){ return hay.indexOf(w)!==-1; })) return true;
+    /* كل كلمة من بحثك لازم تطابق بداية كلمة في الكتاب (حتى لو بلغة ثانية) */
+    var qs = skel(q).split(' ').filter(function(w){ return w.length >= 2; });
+    var hs = skel(hay).split(' ');
+    return needle.replace(/\s/g, '').length >= 4 && qs.length > 0 && qs.join('').length >= 3 && qs.every(function(w){ return hs.some(function(x){ return x.length >= w.length && x.indexOf(w)===0; }); });
+  }
+
+  /* ---------- نوع النسخة: هارد كفر، موقّعة، مميزة… ---------- */
+  var EDITION_TAGS = [
+    {k:'هارد كفر', icon:'📘'}, {k:'موقّعة', icon:'✍️'}, {k:'طبعة مميزة', icon:'✨'},
+    {k:'طبعة محدودة', icon:'🔢'}, {k:'طبعة أولى', icon:'①'}, {k:'مجلد مجمّع', icon:'📚'}
+  ];
+  function editionIcons(b){
+    var t = b.editionTags || [];
+    return EDITION_TAGS.filter(function(e){ return t.indexOf(e.k)!==-1 && e.k!=='هارد كفر'; }).map(function(e){ return e.icon; }).join('');
+  }
+  function editionPicker(getArr, onToggle){
+    var wrap = h('div', {class:'mood-row', style:'margin:6px 0 10px;'}, []);
+    function paint(){
+      wrap.innerHTML = '';
+      var arr = getArr() || [];
+      EDITION_TAGS.forEach(function(e){
+        var on = arr.indexOf(e.k)!==-1;
+        wrap.appendChild(h('button', {type:'button', class:'status-chip' + (on ? ' active' : ''), onclick:function(){ onToggle(e.k, !on); paint(); }}, [e.icon + ' ' + e.k]));
+      });
+    }
+    paint();
+    return wrap;
+  }
+
   function passFilter(b){
     if(filters.genre && b.genre!==filters.genre) return false;
-    if(filters.author && b.author!==filters.author) return false;
+    if(filters.author && !bookHasAuthor(b, filters.author)) return false;
     if(filters.publisher && b.publisher!==filters.publisher) return false;
     if(filters.format && b.format!==filters.format) return false;
     if(filters.status && b.status!==filters.status) return false;
     if(filters.owned==='yes' && !b.owned) return false;
     if(filters.owned==='no' && b.owned) return false;
-    if(filters.q){
-      var needle = normalizeAr(filters.q);
-      var haystack = normalizeAr(b.title) + ' ' + normalizeAr(b.author) + ' ' + normalizeAr(b.genre);
-      if(haystack.indexOf(needle)===-1) return false;
-    }
+    if(filters.q && !bookMatchesQuery(b, filters.q)) return false;
     return true;
   }
   var shelfGroupBy = 'genre';
@@ -1545,7 +1635,7 @@
   function renderLibrary(){
     var wrap = h('div', {}, []);
     var genres = collectValues(STATE.books, 'genre');
-    var authors = collectValues(STATE.books, 'author');
+    var authors = libraryAuthorNames().map(function(a){ return a.name; });
     var publishers = collectValues(STATE.books, 'publisher');
     var shelvesContainer = h('div', {}, []);
     var groupToggle = h('div', {class:'status-row', style:'margin-top:10px;'}, []);
@@ -1669,19 +1759,19 @@
     return out.filter(Boolean);
   }
   function bookHasAuthor(b, name){
-    var names = [name].concat((STATE.authorAliases||{})[name]||[]).map(normalizeAr).filter(Boolean);
-    if(!names.length) return false;
-    if(names.indexOf(normalizeAr(b.author))!==-1) return true;
-    return splitAuthors(b.author).some(function(p){ return names.indexOf(normalizeAr(p))!==-1; });
+    if(!name) return false;
+    var k = authorKey(name);
+    if(authorKey(b.author||'')===k) return true;
+    return splitAuthors(b.author).some(function(p){ return authorKey(p)===k; });
   }
   function isFavAuthor(name){
-    var k = normalizeAr(name);
-    return (STATE.favoriteAuthors||[]).some(function(a){ return normalizeAr(a)===k; });
+    var k = authorKey(name);
+    return (STATE.favoriteAuthors||[]).some(function(a){ return authorKey(a)===k; });
   }
   function toggleFavAuthor(name){
-    var k = normalizeAr(name);
+    var k = authorKey(name);
     if(isFavAuthor(name)){
-      STATE.favoriteAuthors = STATE.favoriteAuthors.filter(function(a){ return normalizeAr(a)!==k; });
+      STATE.favoriteAuthors = STATE.favoriteAuthors.filter(function(a){ return authorKey(a)!==k; });
     } else {
       STATE.favoriteAuthors.push(name.trim());
       checkBadges();
@@ -1691,8 +1781,8 @@
     var seen = {}, out = [];
     STATE.books.forEach(function(b){
       splitAuthors(b.author).forEach(function(p){
-        var k = normalizeAr(p);
-        if(!seen[k]){ seen[k] = {name:p, n:0}; out.push(seen[k]); }
+        var k = authorKey(p);
+        if(!seen[k]){ seen[k] = {name:displayAuthor(p), n:0}; out.push(seen[k]); }
         seen[k].n++;
       });
     });
@@ -1816,6 +1906,7 @@
       h('div', {class:'book-cover', style:sizeStyle}, [h('img', {src:b.cover, alt:''})]) :
       h('div', {class:'book-cover placeholder', style:sizeStyle + 'background:linear-gradient(160deg,' + coverColor(b.title) + ',' + coverColor(b.title) + 'cc);'}, [h('span', {class:'spine-title'}, [b.title.length>28 ? b.title.slice(0,26)+'…' : b.title])]);
     if(b.format==='كندل') cover.appendChild(h('span', {class:'fmt-badge'}, ['كندل']));
+    if(editionIcons(b)) cover.appendChild(h('span', {class:'fmt-badge', style:'left:auto; right:4px; font-size:10px;'}, [editionIcons(b)]));
     if(isBookFavorite(b.id)) cover.appendChild(h('span', {class:'fav-badge'}, ['♥']));
     var card = h('button', {class:'book-card', style:'width:' + v.width + 'px;', onclick:function(){ openBookDetail(b.id); }}, [
       cover,
@@ -1830,6 +1921,7 @@
 
   /* ---------- ADD BOOK ---------- */
   function openAddBookModal(prefill){
+    var newEditionTags = [];
     var f = {
       title: h('input', {type:'text', placeholder:'اسم الكتاب *'}),
       author: h('input', {type:'text', list:'dl-authors', placeholder:'الكاتب'}),
@@ -1939,6 +2031,8 @@
       h('div', {class:'field-row'}, [ h('div', {}, [h('label', {}, ['الكاتب']), f.author]), h('div', {}, [h('label', {}, ['المترجم']), f.translator]) ]),
       h('div', {class:'field-row'}, [ h('div', {}, [h('label', {}, ['دار النشر']), f.publisher]), h('div', {}, [h('label', {}, ['النوع']), f.genre]) ]),
       h('div', {class:'field-row'}, [ h('div', {}, [h('label', {}, ['الصيغة']), f.format]), h('div', {}, [h('label', {}, ['عدد الصفحات']), f.totalPages]) ]),
+      h('label', {}, ['نوع النسخة (اختياري)']),
+      editionPicker(function(){ return newEditionTags; }, function(k, on){ newEditionTags = on ? newEditionTags.concat([k]) : newEditionTags.filter(function(x){ return x!==k; }); }),
       h('label', {}, ['أجواء الكتاب']), f.vibe,
       h('label', {}, ['حالته عندك']), f.status,
       h('div', {class:'checkline'}, [f.owned, h('span', {}, ['أملك نسخة منه'])]),
@@ -1951,7 +2045,7 @@
           if(!f.title.value.trim()){ toast('لازم تكتبين اسم الكتاب'); return; }
           var book = {
             id: uid(), title: f.title.value.trim(), author: f.author.value.trim(), translator: f.translator.value.trim(),
-            publisher: f.publisher.value.trim(), genre: f.genre.value.trim(), format: f.format.value, vibe: f.vibe.value,
+            publisher: f.publisher.value.trim(), genre: f.genre.value.trim(), format: f.format.value, vibe: f.vibe.value, editionTags: newEditionTags.slice(),
             status: f.status.value, totalPages: Number(f.totalPages.value)||0, owned: f.owned.checked,
             synopsis: f.synopsis.value.trim(), authorBio: f.authorBio.value.trim(), cover: coverData,
             seriesName: f.seriesName.value.trim(), followSeries: f.followSeries.checked,
@@ -2016,21 +2110,37 @@
         }).filter(function(b){ return b.title; }).slice(0, 8);
       });
   }
+  function googleSearch(q, lang){
+    var url = 'https://www.googleapis.com/books/v1/volumes?maxResults=20&printType=books' + (lang ? '&langRestrict=' + lang : '') + '&q=' + encodeURIComponent(q);
+    return fetch(url).then(function(r){ if(!r.ok) throw {code:'net', status:r.status}; return r.json(); })
+      .then(function(d){ return (d.items||[]).map(gbToBook); });
+  }
   function webBookSearch(q){
-    var url = 'https://www.googleapis.com/books/v1/volumes?maxResults=12&printType=books&q=' + encodeURIComponent(q);
-    return fetch(url).then(function(r){ if(!r.ok) throw {code:'net', status:r.status}; return r.json(); }).then(function(d){
-      var seen = {};
-      return (d.items||[]).map(gbToBook).filter(function(b){
-        if(!b.title) return false;
+    /* نسأل Google (وبالعربي لو البحث عربي) وOpen Library مع بعض، ونرتّب حسب الأقرب لبحثك */
+    var isAr = /[\u0600-\u06FF]/.test(q);
+    var jobs = [googleSearch(q).catch(function(){ return null; }), olSearch(q).catch(function(){ return null; })];
+    if(isAr) jobs.push(googleSearch(q, 'ar').catch(function(){ return null; }));
+    return Promise.all(jobs).then(function(rs){
+      if(rs.every(function(r){ return r===null; })) throw {code:'net'};
+      var all = [].concat(rs[0]||[], rs[2]||[], rs[1]||[]);
+      var qWords = normalizeAr(q).replace(/[^\u0600-\u06FFa-z0-9 ]/g, ' ').split(' ').filter(function(w){ return w.length > 1; });
+      var qSkel = qWords.map(skelWord).filter(function(w){ return w.length >= 2; });
+      var seen = {}, out = [];
+      all.forEach(function(b){
+        if(!b || !b.title) return;
         var k = normalizeAr(b.title) + '|' + normalizeAr(b.author);
-        if(seen[k]) return false; seen[k] = true; return true;
-      }).slice(0, 8);
-    }).then(function(list){
-      /* لو Google ما رجّع شي، نجرب Open Library */
-      return list.length ? list : olSearch(q).catch(function(){ return list; });
-    }, function(err){
-      console.warn('google books', err);
-      return olSearch(q);
+        if(seen[k]){ var o = seen[k]; ['coverUrl','publisher','pages','synopsis','isbn','year'].forEach(function(f){ if(!o[f] && b[f]) o[f] = b[f]; }); return; }
+        seen[k] = b; out.push(b);
+      });
+      out.forEach(function(b, idx){
+        var hay = normalizeAr(b.title + ' ' + b.author), hs = skel(b.title + ' ' + b.author).split(' ');
+        var hit = 0;
+        qWords.forEach(function(w, wi){ if(hay.indexOf(w)!==-1) hit++; else if(qSkel[wi] && hs.indexOf(qSkel[wi])!==-1) hit += 0.8; });
+        var tm = titleMatch(q, b.title);
+        b._score = (qWords.length ? hit / qWords.length : 0) * 10 + tm * 2 + (b.coverUrl ? 1.5 : 0) + (b.pages ? 0.5 : 0) + (b.synopsis ? 0.3 : 0) - idx * 0.01;
+      });
+      out.sort(function(a, c){ return c._score - a._score; });
+      return out.slice(0, 10).map(function(b){ delete b._score; return b; });
     });
   }
   function isbnLookup(isbn){
@@ -2353,6 +2463,8 @@
       h('div', {class:'review-block'}, [
         h('h3', {}, ['بيانات الكتاب']),
         fields.author.row, fields.translator.row, fields.publisher.row, fields.genre.row, fields.totalPages.row,
+        h('label', {}, ['نوع النسخة']),
+        editionPicker(function(){ return b.editionTags; }, function(k, on){ mutate(function(){ var t = b.editionTags || []; b.editionTags = on ? t.concat([k]) : t.filter(function(x){ return x!==k; }); }); }),
         h('div', {class:'checkline'}, [
           h('input', {type:'checkbox', checked:b.readWith==='جلنار', onchange:function(e){ mutate(function(){ b.readWith = e.target.checked ? 'جلنار' : ''; }); }}),
           h('span', {}, ['أقرأه مع جلنار'])
@@ -2578,8 +2690,7 @@
       resultsContainer.innerHTML = '';
       var rated = ratingsQuery.trim() ? allRated.filter(function(b){
         var needle = normalizeAr(ratingsQuery);
-        var haystack = normalizeAr(b.title) + ' ' + normalizeAr(b.author);
-        return haystack.indexOf(needle)!==-1;
+        return bookMatchesQuery(b, needle);
       }) : allRated;
 
       if(rated.length===0){
@@ -4263,12 +4374,7 @@
     if(x.indexOf(y)!==-1 || y.indexOf(x)!==-1) return 1;
     return 0;
   }
-  function searchBoth(q){
-    /* Google أول، ولو ما لقى شي مطابق نضيف Open Library */
-    return webBookSearch(q).catch(function(){ return []; }).then(function(g){
-      return olSearch(q).catch(function(){ return []; }).then(function(o){ return g.concat(o); });
-    });
-  }
+  function searchBoth(q){ return webBookSearch(q).catch(function(){ return []; }); }
   function enrichOne(item){
     var p = item.isbn ? isbnLookup(item.isbn).then(function(b){ return b ? [b] : []; }) : Promise.resolve([]);
     return p.then(function(list){

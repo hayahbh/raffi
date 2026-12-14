@@ -1,0 +1,27 @@
+const {chromium}=require('playwright');const fs=require('fs');
+(async()=>{const b=await chromium.launch();const ctx=await b.newContext({viewport:{width:820,height:1100}});const p=await ctx.newPage();
+const errs=[];p.on('pageerror',e=>errs.push(e.message));p.on('dialog',d=>d.accept());
+await ctx.route('**/*',r=>{const u=r.request().url();
+ if(u.includes('supabase.min.js'))return r.fulfill({body:fs.readFileSync('test/fake-supabase.js','utf8'),contentType:'text/javascript'});
+ if(u.startsWith('file:'))return r.continue(); if(u.includes('xlsx'))return r.fulfill({body:'',contentType:'text/javascript'}); return r.abort();});
+const clean=()=>p.evaluate(()=>{['series-overlay','celebrate-el','shop-detail-overlay'].forEach(i=>{const o=document.getElementById(i); if(o) o.remove();});});
+await p.goto('file://'+process.cwd()+'/index.html');await p.waitForTimeout(500);
+await p.fill('#login-overlay input[type=email]','h@x.com');await p.fill('#login-overlay input[type=password]','secret123');await p.click('#login-overlay .btn');await p.waitForTimeout(800);
+await p.click('.tab >> text=إحصائياتي');await p.waitForTimeout(300);
+const [fc]=await Promise.all([p.waitForEvent('filechooser'), p.click('text=استعادة من ملف')]);await fc.setFiles('/home/claude/raffi-private/raffi-import.json');await p.waitForTimeout(6000);
+await clean();
+// add English-author book with edition tags
+await p.click('.fab');await p.waitForTimeout(300);
+const ins=await p.$$('#add-overlay input[type=text]'); await ins[0].fill('Pulp'); await ins[1].fill('Ed Brubaker');
+await p.click('#add-overlay >> text=✍️ موقّعة'); await p.click('#add-overlay >> text=📘 هارد كفر');
+await p.click('#add-overlay >> text=أضيفيه للرف');await p.waitForTimeout(1500);await clean();
+await p.click('.tab >> text=مكتبتي');await p.waitForTimeout(400);
+const opts=await p.$$eval('select option',x=>x.map(o=>o.textContent).filter(t=>/بروباكر|Brubaker/.test(t)));console.log('author options',opts);
+await p.fill('input[placeholder="ابحثي بالعنوان..."]','بروباكر');await p.waitForTimeout(500);
+console.log('search بروباكر ->', [...new Set(await p.$$eval('.book-card .book-name',x=>x.map(e=>e.textContent)))]);
+await p.fill('input[placeholder="ابحثي بالعنوان..."]','Brubaker');await p.waitForTimeout(500);
+console.log('search Brubaker ->', (await p.$$eval('.book-card .book-name',x=>x.map(e=>e.textContent))).length);
+await p.fill('input[placeholder="ابحثي بالعنوان..."]','دوستويفسكي');await p.waitForTimeout(500);
+console.log('search dostoevsky ar ->', (await p.$$eval('.book-card .book-name',x=>x.length)));
+console.log('db pulp', await p.evaluate(()=>JSON.parse(localStorage.getItem('__fakedb')).rows.books.filter(b=>b.title==='Pulp').map(b=>b.extra.editionTags)));
+console.log(errs);await b.close();})();
